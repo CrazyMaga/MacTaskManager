@@ -31,7 +31,8 @@ int main(int argc, const char *argv[]) {
         BOOL accessory = [NSProcessInfo.processInfo.arguments containsObject:@"-test-accessory"];
         [app setActivationPolicy:accessory ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
         if ([NSProcessInfo.processInfo.arguments containsObject:@"-test-multicore"]) {
-            uint64_t stop = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 9 * NSEC_PER_SEC;
+            // Stay busy through app discovery, menu presentation and two sampling intervals.
+            uint64_t stop = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 25 * NSEC_PER_SEC;
             for (int i = 0; i < 3; i++) {
                 [NSThread detachNewThreadWithBlock:^{
                     while (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < stop) { }

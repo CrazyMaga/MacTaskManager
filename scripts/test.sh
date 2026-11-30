@@ -1,6 +1,7 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h:h}"
+export MACOSX_DEPLOYMENT_TARGET=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Sources/Info.plist)
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/MacTaskManagerTests.XXXXXX")
 trap 'rm -rf -- "$test_dir"' EXIT
 fixture="$test_dir/TaskPulseFixture.app"

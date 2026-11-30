@@ -4,6 +4,8 @@
 #import "Mark.h"
 #import <QuartzCore/CALayer.h>
 
+#define HAS_STATUS_ITEM_SESSIONS __has_include(<AppKit/NSStatusItemExpandedInterfaceSession.h>)
+
 static NSString *const ShowMenuBarItem = @"ShowTaskManagerInMenuBar";
 
 static NSTextField *SmallLabel(NSString *text, CGFloat size, NSFontWeight weight, NSColor *color) {
@@ -227,7 +229,10 @@ static NSTextField *SmallLabel(NSString *text, CGFloat size, NSFontWeight weight
 - (void)cancelOperation:(id)sender { if (self.dismiss) self.dismiss(); }
 @end
 
-@interface MenuBarController () <NSStatusItemExpandedInterfaceDelegate>
+@interface MenuBarController ()
+#if HAS_STATUS_ITEM_SESSIONS
+<NSStatusItemExpandedInterfaceDelegate>
+#endif
 @property TaskWindow *monitor;
 @property NSUserDefaults *defaults;
 @property NSStatusItem *statusItem;
@@ -261,7 +266,9 @@ static NSTextField *SmallLabel(NSString *text, CGFloat size, NSFontWeight weight
         button.accessibilityLabel = @"任务管理器简洁面板";
         button.target = self;
         button.action = @selector(togglePanel:);
+#if HAS_STATUS_ITEM_SESSIONS
         if (@available(macOS 27.0, *)) self.statusItem.expandedInterfaceDelegate = self;
+#endif
     } else {
         [self dismissPanel];
         [NSStatusBar.systemStatusBar removeStatusItem:self.statusItem];
@@ -269,17 +276,21 @@ static NSTextField *SmallLabel(NSString *text, CGFloat size, NSFontWeight weight
     }
 }
 - (void)togglePanel:(id)sender {
+#if HAS_STATUS_ITEM_SESSIONS
     if (@available(macOS 27.0, *)) {
         if (self.statusItem.expandedInterfaceSession) return;
     }
+#endif
     if (self.quickWindow.visible) [self dismissPanel]; else [self presentPanel];
 }
+#if HAS_STATUS_ITEM_SESSIONS
 - (void)statusItem:(NSStatusItem *)item didBeginExpandedInterfaceSession:(NSStatusItemExpandedInterfaceSession *)session API_AVAILABLE(macos(27.0)) {
     [self presentPanel];
 }
 - (void)statusItemDidEndExpandedInterfaceSession:(NSStatusItem *)item animated:(BOOL)animated API_AVAILABLE(macos(27.0)) {
     [self dismissPanel];
 }
+#endif
 - (void)presentPanel {
     if (!self.enabled) return;
     if (!self.quickWindow) {
@@ -340,7 +351,9 @@ static NSTextField *SmallLabel(NSString *text, CGFloat size, NSFontWeight weight
     if (self.globalMouseMonitor) { [NSEvent removeMonitor:self.globalMouseMonitor]; self.globalMouseMonitor = nil; }
     [self.panel stopDisplaying];
     [self.quickWindow orderOut:nil];
+#if HAS_STATUS_ITEM_SESSIONS
     if (@available(macOS 27.0, *)) [self.statusItem.expandedInterfaceSession cancel];
+#endif
 }
 - (void)showMainWindow:(id)sender {
     [self dismissPanel];

@@ -8,9 +8,14 @@ app="$build_dir/任务管理器.app"
 iconset="$build_dir/ResourceColumns.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$iconset" dist
 cp Sources/Info.plist "$app/Contents/Info.plist"
-version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
-xcrun clang -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=12.0 \
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+minimum=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
+xcrun clang -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -Werror=unguarded-availability \
+  "-mmacosx-version-min=$minimum" \
   -arch arm64 -arch x86_64 -framework AppKit Sources/*.m -o "$app/Contents/MacOS/TaskManager"
+for arch in arm64 x86_64; do
+  xcrun lipo "$app/Contents/MacOS/TaskManager" -verify_arch "$arch"
+done
 xcrun clang -fobjc-arc -framework AppKit -ISources Tools/MakeIcon.m -o "$build_dir/make-icon"
 "$build_dir/make-icon" "$iconset"
 python3 Tools/pack_icon.py "$iconset" "$app/Contents/Resources/ResourceColumns.icns"
