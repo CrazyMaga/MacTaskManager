@@ -72,7 +72,10 @@ static NSStackView *Stack(NSArray<NSView *> *views, BOOL vertical, CGFloat spaci
 @property NSDateFormatter *dateFormatter;
 @property UsageSampler *sampler;
 @property NSDictionary<NSNumber *, AppUsage *> *usageByPID;
-@property NSIndexSet *refreshColumns;
+@property NSArray<NSRunningApplication *> *regularApps;
+@property NSArray<NSRunningApplication *> *backgroundApps;
+@property BOOL mainNeedsRefresh;
+@property NSArray<NSString *> *lastSortNames;
 @property BOOL sampling;
 @property UsageCharts *charts;
 @end
@@ -95,14 +98,17 @@ static NSStackView *Stack(NSArray<NSView *> *views, BOOL vertical, CGFloat spaci
     self.dateFormatter.dateFormat = @"MM-dd  HH:mm";
     self.sampler = [UsageSampler new];
     [self buildInterface];
-    [self refresh];
+    self.mainNeedsRefresh = YES;
     [self sampleResources];
+    NSNotificationCenter *uiEvents = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification])
+        [uiEvents addObserver:self selector:@selector(restorePresentation:) name:name object:window];
+    [uiEvents addObserver:self selector:@selector(restorePresentation:) name:NSApplicationDidUnhideNotification object:NSApp];
     NSNotificationCenter *events = NSWorkspace.sharedWorkspace.notificationCenter;
     for (NSNotificationName name in @[NSWorkspaceDidLaunchApplicationNotification, NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceDidWakeNotification])
         [events addObserver:self selector:@selector(workspaceChanged:) name:name object:nil];
     __weak TaskWindow *weakSelf = self;
     self.refreshTimer = [NSTimer timerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer) {
-        [weakSelf refresh];
         [weakSelf sampleResources];
     }];
     self.refreshTimer.tolerance = 0.35;
@@ -158,7 +164,6 @@ static NSStackView *Stack(NSArray<NSView *> *views, BOOL vertical, CGFloat spaci
     NSArray *hints = @[@"按应用名称排序", TaskCPUColumnHelp,
                        @"应用及子进程的物理内存占用", @"采样间隔内的平均磁盘读取速度",
                        @"采样间隔内的平均磁盘写入速度", @"主进程的启动时间", @"主进程的进程 ID"];
-    self.refreshColumns = [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(1, 5)];
     for (NSUInteger i = 0; i < ids.count; ++i) {
         NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:ids[i]];
         column.title = titles[i];
@@ -258,22 +263,17 @@ static NSStackView *Stack(NSArray<NSView *> *views, BOOL vertical, CGFloat spaci
 - (void)sampleResources {
     if (self.sampling) return;
     self.sampling = YES;
-    NSMutableArray *apps = [NSMutableArray array];
-    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if (app.activationPolicy == NSApplicationActivationPolicyRegular ||
-            (app.activationPolicy == NSApplicationActivationPolicyAccessory && [app.bundleURL.pathExtension.lowercaseString isEqual:@"app"]))
-            [apps addObject:app];
-    }
+    [self readInventory];
+    NSArray *apps = [self.regularApps arrayByAddingObjectsFromArray:self.backgroundApps];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSDictionary *usage = [self.sampler sample:apps];
+        NSDictionary *usage;
+        @autoreleasepool { usage = [self.sampler sample:apps]; }
         dispatch_async(dispatch_get_main_queue(), ^{
             self.sampling = NO;
             self.usageByPID = usage;
+            self.charts.defersUpdates = YES;
             [self.charts record:usage atTime:NSDate.timeIntervalSinceReferenceDate];
-            [self filter];
-            NSRange rows = [self.table rowsInRect:self.table.visibleRect];
-            if (rows.length && rows.location != NSNotFound)
-                [self.table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndexesInRange:rows] columnIndexes:self.refreshColumns];
+            [self refreshPresentation];
         });
     });
 }
@@ -305,19 +305,62 @@ static NSStackView *Stack(NSArray<NSView *> *views, BOOL vertical, CGFloat spaci
     return order != NSOrderedSame ? order : [@(a.processIdentifier) compare:@(b.processIdentifier)];
 }
 
-- (NSArray<NSRunningApplication *> *)runningAppsWithPolicy:(NSApplicationActivationPolicy)wanted {
-    NSMutableArray *list = [NSMutableArray array];
+- (void)readInventory {
+    NSMutableArray *regular = [NSMutableArray array], *background = [NSMutableArray array];
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if (app.terminated || app.processIdentifier <= 0 || app.activationPolicy != wanted) continue;
-        if (wanted == NSApplicationActivationPolicyAccessory && ![app.bundleURL.pathExtension.lowercaseString isEqual:@"app"]) continue;
-        [list addObject:app];
+        if (app.terminated || app.processIdentifier <= 0) continue;
+        NSApplicationActivationPolicy policy = app.activationPolicy;
+        if (policy == NSApplicationActivationPolicyRegular) [regular addObject:app];
+        else if (policy == NSApplicationActivationPolicyAccessory && [app.bundleURL.pathExtension.lowercaseString isEqual:@"app"])
+            [background addObject:app];
     }
-    return list;
+    self.regularApps = regular;
+    self.backgroundApps = background;
 }
-
+- (NSArray<NSRunningApplication *> *)runningAppsWithPolicy:(NSApplicationActivationPolicy)wanted {
+    if (wanted == NSApplicationActivationPolicyRegular) return self.regularApps;
+    return wanted == NSApplicationActivationPolicyAccessory ? self.backgroundApps : @[];
+}
+- (BOOL)mainIsDisplayed {
+    return self.window.visible && !self.window.miniaturized && !NSApp.hidden;
+}
+- (void)refreshPresentation {
+    if (![self mainIsDisplayed]) {
+        self.mainNeedsRefresh = YES;
+        self.charts.defersUpdates = YES;
+        [NSNotificationCenter.defaultCenter postNotificationName:TaskMonitorDidUpdate object:self];
+        return;
+    }
+    NSArray *apps = self.scope.selectedSegment == 0 ? self.regularApps : self.backgroundApps;
+    NSString *key = self.table.sortDescriptors.firstObject.key ?: @"name";
+    BOOL unfiltered = !self.search.stringValue.length;
+    NSMutableArray *names = nil;
+    if (unfiltered && [key isEqual:@"name"]) {
+        names = [NSMutableArray arrayWithCapacity:apps.count];
+        for (NSRunningApplication *app in apps) [names addObject:TaskAppName(app)];
+    }
+    BOOL stableOrder = unfiltered && ([key isEqual:@"pid"] || (names && [names isEqualToArray:self.lastSortNames]));
+    BOOL needsFilter = self.mainNeedsRefresh || !stableOrder || ![apps isEqualToArray:self.apps];
+    self.mainNeedsRefresh = NO;
+    self.lastSortNames = names;
+    self.apps = apps;
+    NSArray *oldRows = self.visibleApps;
+    if (needsFilter) [self filter];
+    else [NSNotificationCenter.defaultCenter postNotificationName:TaskMonitorDidUpdate object:self];
+    self.charts.defersUpdates = NO;
+    if (oldRows == self.visibleApps) [self updateVisibleReadings];
+}
+- (void)restorePresentation:(NSNotification *)note {
+    if (self.mainNeedsRefresh && [self mainIsDisplayed]) [self refreshPresentation];
+}
+- (void)showWindow:(id)sender {
+    [super showWindow:sender];
+    [self restorePresentation:nil];
+}
 - (void)refresh {
-    self.apps = [self runningAppsWithPolicy:self.scope.selectedSegment == 0 ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
-    [self filter];
+    self.mainNeedsRefresh = YES;
+    [self readInventory];
+    [self refreshPresentation];
     [self checkTermination];
 }
 
@@ -345,10 +388,11 @@ static NSStackView *Stack(NSArray<NSView *> *views, BOOL vertical, CGFloat spaci
         self.updating = NO;
     }
     NSString *kind = self.scope.selectedSegment == 0 ? @"常规应用" : @"后台应用";
-    self.countLabel.stringValue = query.length ?
+    NSString *count = query.length ?
         [NSString stringWithFormat:@"匹配 %lu 个，共 %lu 个%@", (unsigned long)matches.count, (unsigned long)self.apps.count, kind] :
         [NSString stringWithFormat:@"%lu 个%@正在运行", (unsigned long)self.apps.count, kind];
-    self.countLabel.stringValue = [self.countLabel.stringValue stringByAppendingString:@"  ·  占用含子进程"];
+    count = [count stringByAppendingString:@"  ·  占用含子进程"];
+    if (![self.countLabel.stringValue isEqual:count]) self.countLabel.stringValue = count;
     self.countLabel.toolTip = @"约每 2 秒更新一次。按进程树统计可读取的进程，独立运行的共享服务无法归属。";
     self.emptyLabel.stringValue = query.length ? @"没有找到匹配的应用" : [@"当前没有" stringByAppendingString:kind];
     self.emptyLabel.hidden = matches.count > 0;
@@ -464,21 +508,39 @@ static NSStackView *Stack(NSArray<NSView *> *views, BOOL vertical, CGFloat spaci
         cell.toolTip = app.bundleURL.path;
     } else if ([key isEqual:@"pid"]) {
         cell.textField.stringValue = @(app.processIdentifier).stringValue;
-    } else if ([key isEqual:@"launch"]) {
-        NSDate *date = TaskAppLaunchDate(app);
-        BOOL today = date && [NSCalendar.currentCalendar isDateInToday:date];
-        cell.textField.stringValue = date ? [(today ? self.timeFormatter : self.dateFormatter) stringFromDate:date] : @"—";
     } else {
-        AppUsage *usage = [self usageForApp:app];
-        cell.textField.stringValue = [usage displayForColumn:key] ?: @"—";
-        cell.toolTip = [NSString stringWithFormat:@"%@ · %@", column.headerToolTip, [usage coverageForColumn:key] ?: @"正在等待采样"];
+        [self updateCell:cell column:column app:app];
     }
     return cell;
+}
+
+- (void)updateCell:(NSTableCellView *)cell column:(NSTableColumn *)column app:(NSRunningApplication *)app {
+    if ([column.identifier isEqual:@"launch"]) {
+        NSDate *date = TaskAppLaunchDate(app);
+        BOOL today = date && [NSCalendar.currentCalendar isDateInToday:date];
+        NSString *text = date ? [(today ? self.timeFormatter : self.dateFormatter) stringFromDate:date] : @"—";
+        if (![cell.textField.stringValue isEqual:text]) cell.textField.stringValue = text;
+    } else {
+        TaskUpdateUsageCell(cell, column, [self usageForApp:app]);
+    }
+}
+- (void)updateVisibleReadings {
+    NSRange rows = [self.table rowsInRect:self.table.visibleRect];
+    if (!rows.length || rows.location == NSNotFound) return;
+    for (NSUInteger row = rows.location; row < MIN(NSMaxRange(rows), self.visibleApps.count); row++) {
+        for (NSInteger col = 0; col < self.table.numberOfColumns; col++) {
+            NSTableColumn *column = self.table.tableColumns[col];
+            if ([column.identifier isEqual:@"name"] || [column.identifier isEqual:@"pid"]) continue;
+            NSTableCellView *cell = [self.table viewAtColumn:col row:row makeIfNecessary:NO];
+            if (cell) [self updateCell:cell column:column app:self.visibleApps[row]];
+        }
+    }
 }
 
 - (void)dealloc {
     [self.refreshTimer invalidate];
     [self.completionTimer invalidate];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
 }
 @end

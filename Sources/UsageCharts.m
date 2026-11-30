@@ -219,7 +219,13 @@ static void RoundFill(NSRect rect, CGFloat radius, NSColor *color) {
     [self updateCharts];
 }
 - (void)metricChanged:(id)sender { [self updateCharts]; }
+- (void)setDefersUpdates:(BOOL)defer {
+    if (_defersUpdates == defer) return;
+    _defersUpdates = defer;
+    if (!defer) [self updateCharts];
+}
 - (void)updateCharts {
+    if (self.defersUpdates) return;
     NSArray *keys = @[@"cpu", @"memory", @"read", @"write"];
     NSArray *titles = @[TaskCPUColumnTitle, @"内存", @"磁盘读取", @"磁盘写入"];
     NSArray *inks = @[NSColor.systemTealColor, NSColor.systemIndigoColor, NSColor.systemBlueColor, NSColor.systemOrangeColor];
@@ -228,18 +234,24 @@ static void RoundFill(NSRect rect, CGFloat radius, NSColor *color) {
     self.ranking.metric = self.trend.metric = key;
     self.ranking.ink = self.trend.ink = inks[i];
     UsageFrame *latest = self.history.lastObject;
-    NSMutableArray<AppUsage *> *entries = [NSMutableArray array];
-    for (NSRunningApplication *app in self.apps) {
-        AppUsage *u = latest.readings[@(app.processIdentifier)];
-        if ([app isEqual:u.app] && [u valueForColumn:key]) [entries addObject:u];
-    }
-    [entries sortUsingComparator:^NSComparisonResult(AppUsage *a, AppUsage *b) {
+    NSComparator compare = ^NSComparisonResult(AppUsage *a, AppUsage *b) {
         NSComparisonResult cmp = [[b valueForColumn:key] compare:[a valueForColumn:key]];
         if (cmp != NSOrderedSame) return cmp;
         cmp = [TaskAppName(a.app) localizedStandardCompare:TaskAppName(b.app)];
         return cmp == NSOrderedSame ? [@(a.app.processIdentifier) compare:@(b.app.processIdentifier)] : cmp;
-    }];
-    self.ranking.leaders = [entries subarrayWithRange:NSMakeRange(0, MIN(3, entries.count))];
+    };
+    NSMutableArray<AppUsage *> *leaders = [NSMutableArray arrayWithCapacity:3];
+    for (NSRunningApplication *app in self.apps) {
+        AppUsage *u = latest.readings[@(app.processIdentifier)];
+        if (![app isEqual:u.app] || ![u valueForColumn:key]) continue;
+        NSUInteger pos = [leaders indexOfObject:u inSortedRange:NSMakeRange(0, leaders.count)
+                                        options:NSBinarySearchingInsertionIndex usingComparator:compare];
+        if (pos < 3) {
+            [leaders insertObject:u atIndex:pos];
+            if (leaders.count > 3) [leaders removeLastObject];
+        }
+    }
+    self.ranking.leaders = leaders;
     self.ranking.emptyMessage = self.apps.count ? @"暂无可用读数" : @"没有匹配的应用";
     NSMutableArray *labels = [NSMutableArray array];
     for (AppUsage *u in self.ranking.leaders)
@@ -248,7 +260,7 @@ static void RoundFill(NSRect rect, CGFloat radius, NSColor *color) {
         labels.count ? [labels componentsJoinedByString:@"，"] : self.ranking.emptyMessage];
     self.ranking.toolTip = @"显示当前列表中该指标最高的三个应用，条长以首位应用为基准。";
 
-    NSRunningApplication *app = self.selection ?: entries.firstObject.app;
+    NSRunningApplication *app = self.selection ?: leaders.firstObject.app;
     self.trend.app = app;
     self.trend.metricTitle = title;
     self.trend.followsSelection = self.selection != nil;

@@ -4,11 +4,11 @@
 
 一款原生 macOS 任务管理器。打开窗口或点菜单栏图标，就能看到哪些应用正在运行、占用多少 CPU 和内存，并可立即强制终止选中的应用。采样在本机完成。
 
-**当前版本 1.0.1**，支持 macOS 11 Big Sur 及以上版本。所有 Apple 芯片 Mac 共用一个安装包，包括 M 系列和 A 系列机型。应用通过通用的 `arm64` 架构原生运行，CPU 占用按本机可用的逻辑核心数计算。同一个安装包也包含 Intel Mac 使用的 `x86_64` 架构。
+**当前版本 1.0.2**，支持 macOS 11 Big Sur 及以上版本。所有 Apple 芯片 Mac 共用一个安装包，包括 M 系列和 A 系列机型。应用通过通用的 `arm64` 架构原生运行，CPU 占用按本机可用的逻辑核心数计算。同一个安装包也包含 Intel Mac 使用的 `x86_64` 架构。
 
 ## 安装
 
-从 [GitHub Release 下载 1.0.1](https://github.com/CrazyMaga/MacTaskManager/releases/tag/v1.0.1)，解压 `MacTaskManager-1.0.1.zip`，将「任务管理器.app」拖入「应用程序」后打开。发布包使用 ad hoc 签名，macOS 可能在首次打开时提示无法验证开发者。也可以按下方步骤在本机从源码构建。
+在 [GitHub Releases](https://github.com/CrazyMaga/MacTaskManager/releases) 选择所需版本，解压对应的安装包，将「任务管理器.app」拖入「应用程序」后打开。发布包使用 ad hoc 签名，macOS 可能在首次打开时提示无法验证开发者。也可以按下方步骤在本机从源码构建。
 
 ## 使用
 

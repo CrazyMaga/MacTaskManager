@@ -8,8 +8,10 @@ NSString *const TaskCPUColumnTitle = @"占整机 CPU";
 NSString *const TaskCPUColumnHelp = @"该应用及其子进程占整机 CPU 的比例。全部可用逻辑核心满载合计为 100%。";
 
 NSString *TaskAppName(NSRunningApplication *app) {
-    if (app.localizedName.length) return app.localizedName;
-    if (app.bundleURL.lastPathComponent.length) return app.bundleURL.lastPathComponent.stringByDeletingPathExtension;
+    NSString *name = app.localizedName;
+    if (name.length) return name;
+    NSString *file = app.bundleURL.lastPathComponent;
+    if (file.length) return file.stringByDeletingPathExtension;
     return app.executableURL.lastPathComponent ?: @"未命名应用";
 }
 
@@ -34,6 +36,14 @@ static NSString *ByteAmount(double bytes, BOOL rate) {
 NSString *FormatUsageNumber(NSString *metric, double value) {
     return [metric isEqual:@"cpu"] ? [NSString stringWithFormat:@"%.1f%%", value] :
         ByteAmount(value, ![metric isEqual:@"memory"]);
+}
+
+void TaskUpdateUsageCell(NSTableCellView *cell, NSTableColumn *column, AppUsage *usage) {
+    NSString *text = [usage displayForColumn:column.identifier] ?: @"—";
+    if (![cell.textField.stringValue isEqual:text]) cell.textField.stringValue = text;
+    NSString *coverage = [usage coverageForColumn:column.identifier] ?: @"正在等待采样";
+    NSString *tip = [NSString stringWithFormat:@"%@ · %@", column.headerToolTip, coverage];
+    if (![cell.toolTip isEqual:tip]) cell.toolTip = tip;
 }
 
 @implementation AppUsage
@@ -65,7 +75,11 @@ NSString *FormatUsageNumber(NSString *metric, double value) {
 
 typedef struct {
     uint64_t timestamp;
-    struct rusage_info_v2 usage;
+    uint64_t startTime;
+    uint64_t userTime;
+    uint64_t systemTime;
+    uint64_t readBytes;
+    uint64_t writtenBytes;
 } ProcessSample;
 
 // A single snapshot of parent IDs avoids spawning ps or scanning the system for each app.
@@ -126,15 +140,18 @@ static NSDictionary<NSNumber *, NSNumber *> *ParentPIDs(void) {
             ancestor = parents[ancestor];
         }
         if (!foregroundOwner && !backgroundOwner) continue;
-        ProcessSample sample = {};
-        BOOL success = proc_pid_rusage(pid.intValue, RUSAGE_INFO_V2, (rusage_info_t *)&sample.usage) == 0;
-        sample.timestamp = mach_absolute_time();
+        struct rusage_info_v2 raw = {};
+        BOOL success = proc_pid_rusage(pid.intValue, RUSAGE_INFO_V2, (rusage_info_t *)&raw) == 0;
+        ProcessSample sample = {
+            .timestamp = mach_absolute_time(), .startTime = raw.ri_proc_start_abstime,
+            .userTime = raw.ri_user_time, .systemTime = raw.ri_system_time,
+            .readBytes = raw.ri_diskio_bytesread, .writtenBytes = raw.ri_diskio_byteswritten
+        };
         const ProcessSample *old = _previous[pid].bytes;
-        BOOL comparable = success && old && old->usage.ri_proc_start_abstime == sample.usage.ri_proc_start_abstime &&
-            sample.timestamp > old->timestamp && sample.usage.ri_user_time >= old->usage.ri_user_time &&
-            sample.usage.ri_system_time >= old->usage.ri_system_time &&
-            sample.usage.ri_diskio_bytesread >= old->usage.ri_diskio_bytesread &&
-            sample.usage.ri_diskio_byteswritten >= old->usage.ri_diskio_byteswritten;
+        BOOL comparable = success && old && old->startTime == sample.startTime &&
+            sample.timestamp > old->timestamp && sample.userTime >= old->userTime &&
+            sample.systemTime >= old->systemTime && sample.readBytes >= old->readBytes &&
+            sample.writtenBytes >= old->writtenBytes;
         if (success) current[pid] = [NSData dataWithBytes:&sample length:sizeof(sample)];
         AppUsage *owners[2] = {foregroundOwner, backgroundOwner};
         for (int i = 0; i < 2; i++) {
@@ -143,16 +160,16 @@ static NSDictionary<NSNumber *, NSNumber *> *ParentPIDs(void) {
             group.processes++;
             if (!success) continue;
             group.readable++;
-            group.memoryBytes += sample.usage.ri_phys_footprint;
+            group.memoryBytes += raw.ri_phys_footprint;
             if (!comparable) continue;
             group.comparable++;
             double ticks = sample.timestamp - old->timestamp;
             double seconds = ticks * timebase.numer / timebase.denom / 1e9;
-            uint64_t cpuTicks = (sample.usage.ri_user_time - old->usage.ri_user_time) +
-                                (sample.usage.ri_system_time - old->usage.ri_system_time);
+            uint64_t cpuTicks = (sample.userTime - old->userTime) +
+                                (sample.systemTime - old->systemTime);
             group.cpuCoresUsed += (double)cpuTicks / ticks;
-            group.readBytesPerSecond += (sample.usage.ri_diskio_bytesread - old->usage.ri_diskio_bytesread) / seconds;
-            group.writeBytesPerSecond += (sample.usage.ri_diskio_byteswritten - old->usage.ri_diskio_byteswritten) / seconds;
+            group.readBytesPerSecond += (sample.readBytes - old->readBytes) / seconds;
+            group.writeBytesPerSecond += (sample.writtenBytes - old->writtenBytes) / seconds;
         }
     }
     _previous = current;

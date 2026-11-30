@@ -23,6 +23,8 @@ extern NSString *const TaskCPUColumnHelp;
 - (NSNumber *)valueForColumn:(NSString *)column;
 @end
 
+void TaskUpdateUsageCell(NSTableCellView *cell, NSTableColumn *column, AppUsage *usage);
+
 @interface UsageSampler : NSObject
 // Call serially so each rate uses the preceding sample.
 - (NSDictionary<NSNumber *, AppUsage *> *)sample:(NSArray<NSRunningApplication *> *)apps;

@@ -205,6 +205,12 @@ static void VerifyMenuBar(TaskWindow *monitor, NSURL *fixture, NSString *workDir
     [[bar valueForKey:@"settings"] close];
     [monitor.window performClose:nil];
     Check(Until(3, ^BOOL{ return !monitor.window.visible; }), @"main window closes before opening the menu panel");
+    double displayedTime = [[monitor.charts valueForKeyPath:@"trend.now"] doubleValue];
+    Check(Until(6, ^BOOL{
+        id frame = [[monitor.charts valueForKey:@"history"] lastObject];
+        return [[frame valueForKey:@"time"] doubleValue] > displayedTime;
+    }) && [[monitor.charts valueForKeyPath:@"trend.now"] doubleValue] == displayedTime,
+          @"background sampling preserves history without rebuilding the hidden chart");
     NSStatusItem *item = [bar valueForKey:@"statusItem"];
     Check(item.button && item.button.image.isTemplate, @"native template icon is present");
     Check(Until(4, ^BOOL{ return item.button.window != nil; }), @"status item has a window in the system menu bar");
@@ -258,6 +264,10 @@ static void VerifyMenuBar(TaskWindow *monitor, NSURL *fixture, NSString *workDir
     NSButton *openFull = [panel valueForKey:@"fullButton"];
     [openFull performClick:nil];
     Check(Until(4, ^BOOL{ return !quickWindow.visible && monitor.window.visible; }), @"full window reopens from the compact panel");
+    id newestFrame = [[monitor.charts valueForKey:@"history"] lastObject];
+    Check([[monitor.charts valueForKeyPath:@"trend.now"] doubleValue] == [[newestFrame valueForKey:@"time"] doubleValue] &&
+          [[monitor.charts valueForKeyPath:@"trend.now"] doubleValue] > displayedTime,
+          @"reopening immediately displays samples collected while the main window was closed");
     [prefs removePersistentDomainForName:suite];
 }
 int main(int argc, const char *argv[]) {

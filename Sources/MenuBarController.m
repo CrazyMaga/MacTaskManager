@@ -152,8 +152,17 @@ static NSTextField *SmallLabel(NSString *text, CGFloat size, NSFontWeight weight
         self.reloading = NO;
     } else {
         NSRange rows = [self.table rowsInRect:self.table.visibleRect];
-        if (rows.length && rows.location != NSNotFound)
-            [self.table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndexesInRange:rows] columnIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(1, 2)]];
+        if (rows.length && rows.location != NSNotFound) {
+            for (NSUInteger row = rows.location; row < MIN(NSMaxRange(rows), self.apps.count); row++) {
+                AppUsage *usage = [self.monitor usageForApp:self.apps[row]];
+                for (NSInteger col = 0; col < self.table.numberOfColumns; col++) {
+                    NSTableColumn *column = self.table.tableColumns[col];
+                    if ([column.identifier isEqual:@"name"]) continue;
+                    NSTableCellView *cell = [self.table viewAtColumn:col row:row makeIfNecessary:NO];
+                    if (cell) TaskUpdateUsageCell(cell, column, usage);
+                }
+            }
+        }
     }
     self.count.stringValue = [NSString stringWithFormat:@"%lu 个应用", self.apps.count];
     [self updateActions];
@@ -213,9 +222,7 @@ static NSTextField *SmallLabel(NSString *text, CGFloat size, NSFontWeight weight
         cell.textField.stringValue = TaskAppName(app);
         cell.toolTip = [NSString stringWithFormat:@"%@ · PID %d", TaskAppName(app), app.processIdentifier];
     } else {
-        AppUsage *usage = [self.monitor usageForApp:app];
-        cell.textField.stringValue = [usage displayForColumn:key] ?: @"—";
-        cell.toolTip = [NSString stringWithFormat:@"%@ · %@", column.headerToolTip, [usage coverageForColumn:key] ?: @"正在等待采样"];
+        TaskUpdateUsageCell(cell, column, [self.monitor usageForApp:app]);
     }
     return cell;
 }
